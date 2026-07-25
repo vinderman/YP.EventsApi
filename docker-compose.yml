@@ -82,6 +82,7 @@ services:
       JwtSettings__Audience: EventsApi
       JwtSettings__ExpirationMinutes: 15
       KafkaSettings__BootstrapServers: kafka:29092
+      OtlpSettings__Endpoint: http://jaeger:4317
     depends_on:
       users-db:
         condition: service_healthy
@@ -132,6 +133,7 @@ services:
       KafkaSettings__BootstrapServers: kafka:29092
       KafkaSettings__ConsumerGroup: events-service
       RedisSettings__Server: redis:6379
+      OtlpSettings__Endpoint: http://jaeger:4317
     depends_on:
       events-db:
         condition: service_healthy
@@ -172,6 +174,7 @@ services:
       JwtSettings__Audience: EventsApi
       JwtSettings__ExpirationMinutes: 15
       KafkaSettings__BootstrapServers: kafka:29092
+      OtlpSettings__Endpoint: http://jaeger:4317
     depends_on:
       bookings-db:
         condition: service_healthy
@@ -179,9 +182,37 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+        
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: eventapi-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.56
+    container_name: eventapi-jaeger
+    ports:
+        - "16686:16686"   # UI
+        - "4317:4317"     # OTLP gRPC
+    environment:
+        COLLECTOR_OTLP_ENABLED: "true"
+
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: eventapi-grafana
+    ports:
+        - "3000:3000"
+    environment:
+        GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+        - grafana-data:/var/lib/grafana
 
 volumes:
   users-db-data:
   events-db-data:
   bookings-db-data:
   redis-data:
+  grafana-data:   
