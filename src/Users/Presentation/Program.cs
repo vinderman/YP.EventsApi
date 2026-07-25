@@ -4,8 +4,13 @@ using Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Presentation.Infrastructure;
 using Presentation.Middleware;
+using Serilog;
+using Serilog.Formatting.Compact;
 using Shared.Options;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -14,6 +19,24 @@ builder.Services.AddPresentationServices();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddInfrastructureServices(builder.Configuration);
 builder.Services.AddApplicationRepositories();
+
+var otlp = builder.Configuration.GetSection(nameof(OtlpSettings)).Get<OtlpSettings>();
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation()
+        .AddEntityFrameworkCoreInstrumentation()
+        .AddOtlpExporter(o => o.Endpoint = new Uri(otlp.Endpoint)))
+    .ConfigureResource(r => r.AddService(serviceName: "users-service"))
+    .WithMetrics(metrics => metrics
+        .AddAspNetCoreInstrumentation()
+        .AddRuntimeInstrumentation()
+        .AddPrometheusExporter())
+    .ConfigureResource(r => r.AddService(serviceName: "users-service"));
+
+builder.Host.UseSerilog((ctx, cfg) =>
+    cfg.ReadFrom.Configuration(ctx.Configuration)
+        .WriteTo.Console(new CompactJsonFormatter()));
 
 var jwtSettings = builder.Configuration.GetSection(nameof(JwtSettings)).Get<JwtSettings>();
 // Регистрация аутентификации с указанием схемы по умолчанию
@@ -72,5 +95,6 @@ app.UseHttpsRedirection();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapPrometheusScrapingEndpoint(); // доступен по /metrics
 
 app.Run();

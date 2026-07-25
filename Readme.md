@@ -19,6 +19,9 @@
 | Apache Kafka | 9092 | Брокер сообщений |
 | Kafka UI | 8080 | Веб-интерфейс для просмотра топиков |
 | Redis | 6379 | Кеш для **events-api** |
+| Prometheus | 9090 | Сбор метрик с API (`/metrics`) |
+| Jaeger | 16686 (UI), 4317 (OTLP gRPC) | Трейсинг запросов |
+| Grafana | 3000 | Дашборды по метрикам Prometheus |
 
 ## Поток данных BookingConfirmed
 
@@ -66,14 +69,17 @@
 docker compose up --build
 ```
 
-Поднимаются Kafka (с автосозданием топика `confirm-booking`), Kafka UI, три экземпляра PostgreSQL и три API-сервиса. После старта:
+Поднимаются Kafka (с автосозданием топика `confirm-booking`), Kafka UI, Redis, три экземпляра PostgreSQL, три API-сервиса, а также Prometheus, Jaeger и Grafana. После старта:
 
-| Сервис | Swagger UI |
-|--------|------------|
+| Сервис | URL |
+|--------|-----|
 | Users API | [http://localhost:5139/swagger](http://localhost:5139/swagger) |
 | Events API | [http://localhost:5133/swagger](http://localhost:5133/swagger) |
 | Bookings API | [http://localhost:5140/swagger](http://localhost:5140/swagger) |
 | Kafka UI | [http://localhost:8080](http://localhost:8080) |
+| Prometheus | [http://localhost:9090](http://localhost:9090) |
+| Jaeger UI | [http://localhost:16686](http://localhost:16686) |
+| Grafana | [http://localhost:3000](http://localhost:3000) (логин `admin` / пароль `admin`) |
 
 Остановка:
 
@@ -90,7 +96,7 @@ docker compose down
 1. Запустите инфраструктуру (Kafka и базы данных):
 
 ```bash
-docker compose up -d kafka kafka-init kafka-ui users-db events-db bookings-db redis
+docker compose up -d kafka kafka-init kafka-ui users-db events-db bookings-db redis prometheus jaeger grafana
 ```
 
 Либо только Kafka:
@@ -434,6 +440,62 @@ dotnet ef migrations script \
 Десять минут — компромисс между снижением нагрузки на БД и допустимой устареваемостью для каталога событий. Критичные для бронирования изменения мест дополнительно проталкиваются в кеш сразу после транзакции, поэтому TTL в основном страхует от «забытых» ключей и редких расхождений (например, при сбое `Set` после записи).
 
 Поведение кеша покрыто юнит-тестами `EventServiceCacheTests`.
+
+## Наблюдаемость: метрики, трейсинг и Grafana
+
+Во всех трёх API (Users, Events, Bookings) подключён **OpenTelemetry**: метрики экспортируются в Prometheus, трейсы — в Jaeger по OTLP.
+
+### Метрики (Prometheus)
+
+В `Program.cs` каждого сервиса настроены:
+
+- инструментация ASP.NET Core и runtime (`.NET`);
+- экспортёр Prometheus (`AddPrometheusExporter`);
+- эндпоинт сбора метрик `MapPrometheusScrapingEndpoint()` — доступен по пути **`/metrics`**.
+
+Prometheus (`prometheus.yml`) опрашивает сервисы каждые 15 секунд:
+
+| Job | Target |
+|-----|--------|
+| `events-service` | `events-api:8080/metrics` |
+| `bookings-service` | `bookings-api:8080/metrics` |
+| `users-service` | `users-api:8080/metrics` |
+
+UI Prometheus: [http://localhost:9090](http://localhost:9090).
+
+### Трейсинг (Jaeger / OTLP)
+
+Трейсы собираются через OpenTelemetry:
+
+- ASP.NET Core, HttpClient и Entity Framework Core instrumentation;
+- экспорт в коллектор по протоколу **OTLP gRPC** (`AddOtlpExporter`).
+
+Адрес эндпоинта задаётся в секции `OtlpSettings`:
+
+```json
+{
+  "OtlpSettings": {
+    "Endpoint": "http://localhost:4317"
+  }
+}
+```
+
+В Docker Compose сервисы получают `OtlpSettings__Endpoint=http://jaeger:4317`. Jaeger all-in-one принимает OTLP на порту **4317**, UI — [http://localhost:16686](http://localhost:16686). В UI можно выбрать сервис (`events-service`, `bookings-service`, `users-service`) и смотреть цепочки запросов.
+
+### Grafana
+
+Grafana доступна на [http://localhost:3000](http://localhost:3000) (логин/пароль по умолчанию: `admin` / `admin`).
+
+1. Добавьте data source типа **Prometheus** с URL `http://prometheus:9090` (из контейнера Grafana) или `http://localhost:9090` (если Grafana запущена локально).
+2. Импортируйте готовый дашборд из файла `EventsApi-1784986870717.json` в корне репозитория (**Dashboards → Import → Upload JSON file**).
+
+Дашборд **EventsApi** показывает по сервисам (job):
+
+| Панель | Что отражает |
+|--------|--------------|
+| RPS | Скорость HTTP-запросов (`rate` по `http_server_request_duration_seconds_count`) |
+| HTTP latency p95 / p99 | Перцентили задержки запросов |
+| `http_server_active_requests` | Число активных HTTP-запросов |
 
 ## Формат ошибок
 
